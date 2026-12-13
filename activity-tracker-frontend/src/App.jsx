@@ -8,12 +8,29 @@ import CategoryManager from "./components/CategoryManager";
 
 const API_BASE_URL = "http://localhost:3000/tasks";
 const CATEGORIES_API_URL = "http://localhost:3000/categories";
+const AUTH_API_URL = "http://localhost:3000/auth/login";
+const AI_API_URL = "http://localhost:3000/ai/parse-task";
+const TOKEN_STORAGE_KEY = "activity_tracker_token";
+const USER_STORAGE_KEY = "activity_tracker_user";
+
+function loadStoredUser() {
+  try {
+    const raw = sessionStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [tasks, setTasks] = useState([]);
   const [categories, setCategories] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [authToken, setAuthToken] = useState(
+    () => sessionStorage.getItem(TOKEN_STORAGE_KEY) || ""
+  );
+  const [authUser, setAuthUser] = useState(loadStoredUser);
 
   const [activeNav, setActiveNav] = useState("dashboard"); // 'dashboard' | 'starred' | 'categories'
   const [filter, setFilter] = useState("all");
@@ -215,6 +232,63 @@ export default function App() {
     }
   };
 
+  const handleLogin = async ({ username, password }) => {
+    const response = await fetch(AUTH_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const msg = Array.isArray(data.message)
+        ? data.message.join(", ")
+        : data.message;
+      throw new Error(msg || `Gagal masuk (HTTP ${response.status}).`);
+    }
+
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
+    sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data.user));
+    setAuthToken(data.accessToken);
+    setAuthUser(data.user);
+    return data.user;
+  };
+
+  const handleLogout = () => {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(USER_STORAGE_KEY);
+    setAuthToken("");
+    setAuthUser(null);
+  };
+
+  const handleGenerateAiDraft = async (text) => {
+    const response = await fetch(AI_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ text }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      handleLogout();
+      throw new Error("Sesi login berakhir. Silakan masuk kembali.");
+    }
+
+    if (!response.ok) {
+      const msg = Array.isArray(data.message)
+        ? data.message.join(", ")
+        : data.message;
+      throw new Error(
+        msg || `Gagal memproses draf AI (HTTP ${response.status}).`
+      );
+    }
+
+    return data;
+  };
+
   const pageTitle = (() => {
     if (activeNav === "starred") return "Catatan Berbintang";
     if (activeNav === "categories") return "Kategori";
@@ -231,6 +305,8 @@ export default function App() {
       <main className="flex-1 bg-[#F9FAFC] flex flex-col p-6 sm:p-8 min-w-0">
         <HeaderWorkspace
           title={pageTitle}
+          authUser={authUser}
+          onLogout={handleLogout}
           onOpenModal={() => {
             setEditingTask(null);
             setIsModalOpen(true);
@@ -267,6 +343,10 @@ export default function App() {
         isOpen={isModalOpen}
         editingTask={editingTask}
         categories={categories}
+        authUser={authUser}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+        onGenerateAiDraft={handleGenerateAiDraft}
         onClose={() => {
           setIsModalOpen(false);
           setEditingTask(null);
